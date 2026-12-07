@@ -40,7 +40,15 @@ const PHILOSOPHER_INFO = {
   "아르투어 쇼펜하우어": { badge: "의지와 통찰의 염세주의자", icon: "🕯️", accentColor: "from-emerald-600 to-emerald-800" },
   "무소니우스 루푸스": { badge: "로마의 소크라테스", icon: "⚖️", accentColor: "from-teal-600 to-teal-800" },
   "제논": { badge: "스토아 학파 창시자", icon: "🌿", accentColor: "from-green-600 to-green-800" },
-  "클레안테스": { badge: "스토아 학파 2대 수장", icon: "☀️", accentColor: "from-yellow-600 to-yellow-800" }
+  "클레안테스": { badge: "스토아 학파 2대 수장", icon: "☀️", accentColor: "from-yellow-600 to-yellow-800" },
+  "소크라테스": { badge: "고대 그리스 철학의 아버지", icon: "🦉", accentColor: "from-sky-600 to-sky-800" },
+  "플라톤": { badge: "아카데메이아 창시자", icon: "🏺", accentColor: "from-indigo-600 to-indigo-800" },
+  "아리스토텔레스": { badge: "만학의 스승", icon: "⚖️", accentColor: "from-cyan-600 to-cyan-800" },
+  "이마누엘 칸트": { badge: "근대 비판철학의 거장", icon: "🧭", accentColor: "from-slate-600 to-slate-800" },
+  "미셸 드 몽테뉴": { badge: "르네상스 회의주의 에세이스트", icon: "✒️", accentColor: "from-amber-700 to-stone-800" },
+  "바뤼흐 스피노자": { badge: "이성과 자유의 철학자", icon: "💎", accentColor: "from-teal-600 to-emerald-800" },
+  "노자": { badge: "도가 사상의 창시자", icon: "☯️", accentColor: "from-stone-600 to-stone-800" },
+  "알베르 카뮈": { badge: "부조리와 반항의 실존 작가", icon: "🌊", accentColor: "from-blue-700 to-slate-800" }
 };
 
 // -------------------------------------------------------------
@@ -339,6 +347,9 @@ function initApp() {
 
   // Firebase 클라우드 자동동기화 초기화 (HaruTodo / WalkLog 동일 계정)
   initFirebase();
+
+  // 외부 철학자 일일 자동 수집 (하루 1회, 지정 철학자 위키인용집 연동)
+  scheduleDailyExternalAutoFetch();
 }
 
 // 상단 필터 탭들의 실시간 명언 수량 동적 표기 갱신
@@ -367,6 +378,32 @@ function updateDynamicTabCounts() {
     }
   });
 
+  // 기본 5대 철학자 외에 외부 수집/직접 등록된 추가 철학자 필터 칩 동적 표시
+  const navEl = document.getElementById('filterChipNav');
+  if (navEl) {
+    navEl.querySelectorAll('.dynamic-philosopher-filter').forEach(el => el.remove());
+    const baseKeywords = ["마르쿠스", "세네카", "에픽테토스", "니체", "쇼펜하우어"];
+    const extraCounts = new Map();
+    ACTIVE_CATALOG.forEach(q => {
+      if (!q || !q.author) return;
+      const isBase = baseKeywords.some(k => q.author.includes(k));
+      if (!isBase) {
+        extraCounts.set(q.author, (extraCounts.get(q.author) || 0) + 1);
+      }
+    });
+
+    extraCounts.forEach((count, authorName) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.dataset.filter = authorName;
+      btn.className = 'filter-btn dynamic-philosopher-filter px-2.5 py-1 rounded-full border transition whitespace-nowrap text-[11px]' + (state.currentFilter === authorName ? ' active-filter' : '');
+      const icon = (PHILOSOPHER_INFO[authorName] && PHILOSOPHER_INFO[authorName].icon) || '🌐';
+      btn.textContent = `${icon} ${authorName} (${count})`;
+      btn.onclick = () => setFilter(authorName);
+      navEl.appendChild(btn);
+    });
+  }
+
   updateModeBadge();
 }
 
@@ -384,6 +421,9 @@ function startMidnightCheckTimer() {
         renderCard('fade');
         showToast("자정이 지나 오늘 날짜의 새로운 25개 지혜로 갱신되었습니다! ✨");
       }
+
+      // 자정 경과 시 외부 지정 철학자 명언도 자동 수집
+      scheduleDailyExternalAutoFetch();
     }
   }, 30000);
 }
@@ -520,6 +560,7 @@ function openEngineModal() {
   const poolEl = document.getElementById('enginePoolCount');
   if (poolEl) poolEl.textContent = poolCount;
 
+  renderExternalConfigUI();
   modal.classList.remove('hidden');
 }
 
@@ -1307,7 +1348,11 @@ function fbBuildMetaObj() {
     bookmarks: [...state.bookmarks],
     theme: state.currentTheme,
     fontSizeLevel: state.fontSizeLevel,
-    soundEnabled: state.soundEnabled
+    soundEnabled: state.soundEnabled,
+    externalPhilosophers: [...extConfig.philosophers],
+    externalCustomPhilosophers: [...extConfig.customPhilosophers],
+    externalDailyCount: extConfig.dailyCount,
+    externalAutoEnabled: extConfig.autoEnabled
   };
 }
 
@@ -1342,6 +1387,41 @@ function fbApplyMetaObj(obj, mergeBookmarks = false) {
     state.soundEnabled = obj.soundEnabled;
     localStorage.setItem('stoic_sound', state.soundEnabled);
     changed = true;
+  }
+
+  if (Array.isArray(obj.externalPhilosophers)) {
+    const nextPhils = mergeBookmarks
+      ? Array.from(new Set([...obj.externalPhilosophers, ...extConfig.philosophers]))
+      : [...obj.externalPhilosophers];
+    if (JSON.stringify(nextPhils) !== JSON.stringify(extConfig.philosophers)) {
+      extConfig.philosophers = nextPhils;
+      changed = true;
+    }
+  }
+
+  if (Array.isArray(obj.externalCustomPhilosophers)) {
+    const nextCustom = mergeBookmarks
+      ? Array.from(new Set([...obj.externalCustomPhilosophers, ...extConfig.customPhilosophers]))
+      : [...obj.externalCustomPhilosophers];
+    if (JSON.stringify(nextCustom) !== JSON.stringify(extConfig.customPhilosophers)) {
+      extConfig.customPhilosophers = nextCustom;
+      changed = true;
+    }
+  }
+
+  if (typeof obj.externalDailyCount === 'number' && obj.externalDailyCount !== extConfig.dailyCount) {
+    extConfig.dailyCount = obj.externalDailyCount;
+    changed = true;
+  }
+
+  if (typeof obj.externalAutoEnabled === 'boolean' && obj.externalAutoEnabled !== extConfig.autoEnabled) {
+    extConfig.autoEnabled = obj.externalAutoEnabled;
+    changed = true;
+  }
+
+  if (changed) {
+    saveExternalConfig(true);
+    renderExternalConfigUI();
   }
 
   return changed;
@@ -1708,6 +1788,410 @@ function initFirebase(attempt = 0) {
   } catch (err) {
     console.error('Firebase init error:', err);
   }
+}
+
+// -------------------------------------------------------------
+// [8] 외부 철학자 일일 자동 수집 엔진 (한국어 위키인용집 연동)
+// -------------------------------------------------------------
+
+const EXTERNAL_PRESET_PHILOSOPHERS = [
+  { name: "마르쿠스 아우렐리우스", en: "Marcus Aurelius", icon: "🏛️" },
+  { name: "세네카", en: "Seneca", icon: "📜" },
+  { name: "에픽테토스", en: "Epictetus", icon: "🕊️" },
+  { name: "프리드리히 니체", en: "Friedrich Nietzsche", icon: "⚡" },
+  { name: "아르투어 쇼펜하우어", en: "Arthur Schopenhauer", icon: "🕯️" },
+  { name: "소크라테스", en: "Socrates", icon: "🦉" },
+  { name: "플라톤", en: "Plato", icon: "🏺" },
+  { name: "아리스토텔레스", en: "Aristotle", icon: "⚖️" },
+  { name: "이마누엘 칸트", en: "Immanuel Kant", icon: "🧭" },
+  { name: "미셸 드 몽테뉴", en: "Montaigne", icon: "✒️" },
+  { name: "바뤼흐 스피노자", en: "Spinoza", icon: "💎" },
+  { name: "노자", en: "Laozi", icon: "☯️" },
+  { name: "알베르 카뮈", en: "Albert Camus", icon: "🌊" }
+];
+
+const EXT_CONFIG_KEY = 'stoic_external_config_v1';
+const EXT_LAST_FETCH_KEY = 'stoic_external_last_fetch_date';
+
+function loadExternalConfig() {
+  const defaults = {
+    philosophers: [
+      "마르쿠스 아우렐리우스",
+      "세네카",
+      "에픽테토스",
+      "프리드리히 니체",
+      "아르투어 쇼펜하우어"
+    ],
+    customPhilosophers: [],
+    dailyCount: 2,
+    autoEnabled: true
+  };
+  try {
+    const raw = localStorage.getItem(EXT_CONFIG_KEY);
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw);
+    return {
+      philosophers: Array.isArray(parsed.philosophers) && parsed.philosophers.length > 0 ? parsed.philosophers : defaults.philosophers,
+      customPhilosophers: Array.isArray(parsed.customPhilosophers) ? parsed.customPhilosophers : [],
+      dailyCount: Math.max(1, Math.min(5, parseInt(parsed.dailyCount || 2, 10))),
+      autoEnabled: typeof parsed.autoEnabled === 'boolean' ? parsed.autoEnabled : true
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+const extConfig = loadExternalConfig();
+let isFetchingExternal = false;
+
+function saveExternalConfig(skipCloud = false) {
+  try {
+    localStorage.setItem(EXT_CONFIG_KEY, JSON.stringify(extConfig));
+  } catch {}
+  if (!skipCloud && typeof scheduleFirebaseSync === 'function') {
+    scheduleFirebaseSync();
+  }
+}
+
+function renderExternalConfigUI(statusMessage = null) {
+  const chipsEl = document.getElementById('externalPhilosopherChips');
+  const toggleBtn = document.getElementById('btnToggleExternalAuto');
+  const countSelect = document.getElementById('externalDailyCountSelect');
+  const statusEl = document.getElementById('externalFetchStatusText');
+
+  if (toggleBtn) {
+    if (extConfig.autoEnabled) {
+      toggleBtn.textContent = '매일 자동 ON';
+      toggleBtn.style.backgroundColor = 'var(--accent-bg)';
+      toggleBtn.style.color = 'var(--accent-color)';
+      toggleBtn.style.borderColor = 'var(--accent-color)';
+    } else {
+      toggleBtn.textContent = '매일 자동 OFF';
+      toggleBtn.style.backgroundColor = 'var(--bg-card)';
+      toggleBtn.style.color = 'var(--text-muted)';
+      toggleBtn.style.borderColor = 'var(--border-color)';
+    }
+  }
+
+  if (countSelect) {
+    countSelect.value = String(extConfig.dailyCount);
+  }
+
+  if (statusEl) {
+    if (statusMessage) {
+      statusEl.textContent = statusMessage;
+    } else {
+      const lastDate = localStorage.getItem(EXT_LAST_FETCH_KEY);
+      statusEl.textContent = lastDate
+        ? `마지막 외부 수집: ${lastDate} · 선택 철학자 ${extConfig.philosophers.length}명`
+        : `한국어 위키인용집(ko.wikiquote.org) 연동 · 선택 철학자 ${extConfig.philosophers.length}명`;
+    }
+  }
+
+  if (!chipsEl) return;
+  chipsEl.innerHTML = '';
+
+  const presetNames = new Set(EXTERNAL_PRESET_PHILOSOPHERS.map(p => p.name));
+  const allCandidates = [
+    ...EXTERNAL_PRESET_PHILOSOPHERS.map(p => ({ ...p, isCustom: false })),
+    ...extConfig.customPhilosophers
+      .filter(name => !presetNames.has(name))
+      .map(name => ({ name, en: 'Philosopher', icon: '🌐', isCustom: true }))
+  ];
+
+  allCandidates.forEach((p) => {
+    const active = extConfig.philosophers.includes(p.name);
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'inline-flex items-center gap-1 px-2 py-1 rounded-full text-[10.5px] font-medium border transition';
+    if (active) {
+      chip.style.backgroundColor = 'var(--accent-bg)';
+      chip.style.color = 'var(--accent-color)';
+      chip.style.borderColor = 'var(--accent-color)';
+      chip.style.fontWeight = '700';
+    } else {
+      chip.style.backgroundColor = 'var(--bg-card)';
+      chip.style.color = 'var(--text-secondary)';
+      chip.style.borderColor = 'var(--border-color)';
+    }
+
+    chip.innerHTML = `<span>${p.icon}</span><span>${p.name}</span>${p.isCustom ? '<span data-remove-custom="1" class="ml-0.5 opacity-70 hover:opacity-100">×</span>' : ''}`;
+
+    chip.addEventListener('click', (e) => {
+      if (e.target && e.target.dataset && e.target.dataset.removeCustom) {
+        e.stopPropagation();
+        extConfig.customPhilosophers = extConfig.customPhilosophers.filter(n => n !== p.name);
+        extConfig.philosophers = extConfig.philosophers.filter(n => n !== p.name);
+        saveExternalConfig();
+        renderExternalConfigUI();
+        return;
+      }
+      toggleExternalPhilosopher(p.name);
+    });
+
+    chipsEl.appendChild(chip);
+  });
+}
+
+function toggleExternalPhilosopher(name) {
+  const idx = extConfig.philosophers.indexOf(name);
+  if (idx > -1) {
+    if (extConfig.philosophers.length <= 1) {
+      showToast('최소 1명의 철학자는 선택되어 있어야 합니다.');
+      return;
+    }
+    extConfig.philosophers.splice(idx, 1);
+  } else {
+    extConfig.philosophers.push(name);
+  }
+  saveExternalConfig();
+  renderExternalConfigUI();
+}
+
+function addCustomExternalPhilosopher() {
+  const input = document.getElementById('customPhilosopherInput');
+  if (!input) return;
+  const rawName = (input.value || '').trim();
+  if (!rawName) return;
+
+  if (!extConfig.customPhilosophers.includes(rawName) && !EXTERNAL_PRESET_PHILOSOPHERS.some(p => p.name === rawName)) {
+    extConfig.customPhilosophers.push(rawName);
+  }
+  if (!extConfig.philosophers.includes(rawName)) {
+    extConfig.philosophers.push(rawName);
+  }
+  input.value = '';
+  saveExternalConfig();
+  renderExternalConfigUI();
+  showToast(`🌐 '${rawName}' 철학자가 외부 자동 수집 목록에 추가되었습니다.`);
+}
+
+function toggleExternalAutoFetch() {
+  extConfig.autoEnabled = !extConfig.autoEnabled;
+  saveExternalConfig();
+  renderExternalConfigUI();
+  showToast(extConfig.autoEnabled ? '🌐 매일 외부 철학 명언 자동 수집이 켜졌습니다.' : '외부 자동 수집이 꺼졌습니다.');
+}
+
+function setExternalDailyCount(val) {
+  extConfig.dailyCount = Math.max(1, Math.min(5, parseInt(val || 2, 10)));
+  saveExternalConfig();
+  renderExternalConfigUI();
+}
+
+function normalizeQuoteForDedup(str) {
+  return String(str || '').replace(/[\s"'“”‘’.,!?·\-—()\[\]]/g, '').toLowerCase();
+}
+
+async function fetchWikiquotePageHtml(pageTitle) {
+  const url = `https://ko.wikiquote.org/w/api.php?action=parse&page=${encodeURIComponent(pageTitle)}&redirects=1&prop=text&format=json&origin=*`;
+  const res = await fetch(url);
+  if (!res.ok) return null;
+  const data = await res.json();
+  if (data && data.parse && data.parse.text && data.parse.text['*']) {
+    return {
+      resolvedTitle: data.parse.title || pageTitle,
+      html: data.parse.text['*']
+    };
+  }
+  return null;
+}
+
+async function fetchQuotesFromKoreanWikiquote(philosopherName) {
+  let parsed = await fetchWikiquotePageHtml(philosopherName);
+
+  // 정확한 문서명이 없으면 위키인용집 검색(opensearch)으로 문서명 찾기
+  if (!parsed) {
+    const searchUrl = `https://ko.wikiquote.org/w/api.php?action=opensearch&search=${encodeURIComponent(philosopherName)}&limit=3&format=json&origin=*`;
+    const sRes = await fetch(searchUrl);
+    if (sRes.ok) {
+      const sData = await sRes.json();
+      const candidates = Array.isArray(sData) && Array.isArray(sData[1]) ? sData[1] : [];
+      for (const title of candidates) {
+        parsed = await fetchWikiquotePageHtml(title);
+        if (parsed) break;
+      }
+    }
+  }
+
+  if (!parsed || !parsed.html) return [];
+
+  const doc = new DOMParser().parseFromString(parsed.html, 'text/html');
+  const root = doc.querySelector('.mw-parser-output') || doc.body;
+  if (!root) return [];
+
+  root.querySelectorAll('.mw-references-wrap, .noprint, .toc, sup.reference, .mw-editsection, table, figure, style, script').forEach(el => el.remove());
+
+  const stopHeadings = ['각주', '외부 링크', '바깥 고리', '같이 보기', '관련 문서', '주석', '참고', '에 관한 인용', '에 대한 평가', '관련 항목'];
+  const badFragments = ['잘못 인용', '출처 없음', '위키백과', 'wikiquote', 'http://', 'https://', '원문:', '번역:'];
+  const extracted = [];
+
+  for (const child of Array.from(root.children)) {
+    const heading = child.matches('h2, h3') ? child : child.querySelector('h2, h3');
+    if (heading) {
+      const hText = (heading.textContent || '').trim();
+      if (stopHeadings.some(stop => hText.includes(stop))) {
+        break;
+      }
+      continue;
+    }
+
+    if (child.tagName === 'UL') {
+      const items = Array.from(child.children).filter(el => el.tagName === 'LI');
+      items.forEach((li) => {
+        const clone = li.cloneNode(true);
+        let workHint = '';
+        const nestedList = clone.querySelector('ul, dl');
+        if (nestedList) {
+          workHint = (nestedList.textContent || '').replace(/\s+/g, ' ').trim();
+          nestedList.remove();
+        }
+
+        let text = (clone.textContent || '').replace(/\s+/g, ' ').trim();
+        text = text.replace(/^["'“”‘’]+|["'“”‘’]+$/g, '').trim();
+
+        if (text.length < 16 || text.length > 320) return;
+        if (!/[가-힣]/.test(text)) return;
+        const lower = text.toLowerCase();
+        if (badFragments.some(b => lower.includes(b))) return;
+
+        extracted.push({
+          quote: text,
+          work: workHint && workHint.length <= 80 ? workHint : `한국어 위키인용집 (${parsed.resolvedTitle})`
+        });
+      });
+    }
+  }
+
+  return extracted;
+}
+
+function buildExternalQuoteEntry(authorName, rawItem, offset) {
+  const preset = EXTERNAL_PRESET_PHILOSOPHERS.find(p => p.name === authorName);
+  const info = PHILOSOPHER_INFO[authorName] || { badge: '고전 철학자', icon: '🌐' };
+  const actions = [
+    '오늘 하루 이 문장을 마음속에 한 번 더 되새기며 내 시선을 가다듬어 보세요.',
+    '이 구절이 지금 내 상황에 어떤 울림을 주는지 한 문장으로 떠올려 보세요.',
+    '마음이 흔들리는 순간, 이 철학자의 시선으로 상황을 한 걸음 떨어져 바라보세요.'
+  ];
+
+  return {
+    id: Date.now() + offset,
+    author: authorName,
+    authorEn: (preset && preset.en) || 'Wikiquote',
+    title: `${authorName}의 발굴 지혜`,
+    work: rawItem.work || '한국어 위키인용집 (ko.wikiquote.org)',
+    theme: '외부 발굴 지혜',
+    era: info.badge,
+    quote: rawItem.quote,
+    commentary: `한국어 위키인용집에서 오늘 새롭게 수집된 ${authorName}의 사유입니다. 짧은 문장 속에 담긴 핵심 통찰을 천천히 곱씹으며 오늘의 선택과 태도에 비추어 보십시오.`,
+    dailyAction: actions[Math.floor(Math.random() * actions.length)],
+    isCustom: true,
+    source: 'wikiquote'
+  };
+}
+
+async function fetchDailyExternalQuotes(isManual = false) {
+  if (isFetchingExternal) return;
+  if (!navigator.onLine) {
+    if (isManual) showToast('오프라인 상태입니다. 인터넷 연결 후 다시 시도해 주세요.');
+    return;
+  }
+  if (!extConfig.philosophers || extConfig.philosophers.length === 0) {
+    if (isManual) showToast('수집할 철학자를 1명 이상 선택해 주세요.');
+    return;
+  }
+
+  isFetchingExternal = true;
+  const fetchBtn = document.getElementById('btnFetchExternalNow');
+  if (fetchBtn) fetchBtn.disabled = true;
+  renderExternalConfigUI('🌐 한국어 위키인용집에서 새 명언을 찾는 중...');
+
+  try {
+    const existingSet = new Set(ACTIVE_CATALOG.map(q => normalizeQuoteForDedup(q.quote)));
+    const targetCount = extConfig.dailyCount || 2;
+
+    // 지정 철학자 순서를 무작위로 섞어 골고루 수집
+    const shuffledAuthors = [...extConfig.philosophers].sort(() => Math.random() - 0.5);
+    const addedQuotes = [];
+    const addedAuthors = new Set();
+
+    // 철학자별 후보 캐시
+    const candidatePools = [];
+    for (const author of shuffledAuthors) {
+      if (candidatePools.length >= Math.max(targetCount + 2, 5)) break;
+      try {
+        const items = await fetchQuotesFromKoreanWikiquote(author);
+        const fresh = items
+          .filter(it => !existingSet.has(normalizeQuoteForDedup(it.quote)))
+          .sort(() => Math.random() - 0.5);
+        if (fresh.length > 0) {
+          candidatePools.push({ author, fresh });
+        }
+      } catch (e) {
+        console.warn('Wikiquote fetch failed for', author, e);
+      }
+    }
+
+    // 라운드 로빈으로 철학자마다 골고루 1개씩 추출
+    let round = 0;
+    while (addedQuotes.length < targetCount && candidatePools.length > 0) {
+      let pickedInRound = false;
+      for (const pool of candidatePools) {
+        if (addedQuotes.length >= targetCount) break;
+        const nextItem = pool.fresh[round];
+        if (!nextItem) continue;
+        const norm = normalizeQuoteForDedup(nextItem.quote);
+        if (existingSet.has(norm)) continue;
+
+        existingSet.add(norm);
+        const entry = buildExternalQuoteEntry(pool.author, nextItem, addedQuotes.length + 1);
+        addedQuotes.push(entry);
+        addedAuthors.add(pool.author);
+        pickedInRound = true;
+      }
+      if (!pickedInRound) break;
+      round++;
+    }
+
+    const todayKey = getTodayDateKey();
+    if (addedQuotes.length > 0) {
+      // 새로 수집된 명언을 카탈로그 앞쪽에 추가
+      addedQuotes.reverse().forEach(q => ACTIVE_CATALOG.unshift(q));
+      saveCustomCatalog();
+      localStorage.setItem(EXT_LAST_FETCH_KEY, todayKey);
+
+      renderCurrentView();
+      const engineTotalEl = document.getElementById('engineTotalCount');
+      if (engineTotalEl) engineTotalEl.textContent = ACTIVE_CATALOG.length;
+
+      const authorListStr = Array.from(addedAuthors).join(', ');
+      renderExternalConfigUI(`✅ ${todayKey} · ${addedQuotes.length}선 수집 완료 (${authorListStr})`);
+      showToast(`🌐 외부에서 새 철학 명언 ${addedQuotes.length}선을 가져왔습니다! (${authorListStr})`);
+    } else {
+      if (!isManual) localStorage.setItem(EXT_LAST_FETCH_KEY, todayKey);
+      renderExternalConfigUI('선택한 철학자의 새 명언을 모두 이미 소장 중이거나 문서를 찾지 못했습니다.');
+      if (isManual) showToast('선택한 철학자에서 새로 추가할 명언을 찾지 못했습니다. 다른 철학자를 추가해보세요.');
+    }
+  } catch (err) {
+    console.error('External daily fetch error:', err);
+    renderExternalConfigUI('외부 수집 중 일시적인 오류가 발생했습니다.');
+    if (isManual) showToast('외부 명언 수집 중 오류가 발생했습니다.');
+  } finally {
+    isFetchingExternal = false;
+    if (fetchBtn) fetchBtn.disabled = false;
+  }
+}
+
+function scheduleDailyExternalAutoFetch() {
+  if (!extConfig.autoEnabled) return;
+  const todayKey = getTodayDateKey();
+  const lastFetch = localStorage.getItem(EXT_LAST_FETCH_KEY);
+  if (lastFetch === todayKey) return;
+
+  setTimeout(() => {
+    fetchDailyExternalQuotes(false);
+  }, 1800);
 }
 
 document.addEventListener('DOMContentLoaded', initApp);

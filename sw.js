@@ -1,5 +1,5 @@
-// 데일리 필로소피 Service Worker - 오프라인 캐싱 및 PWA 지원 (v9 - Firebase 클라우드 자동동기화)
-const CACHE_NAME = 'daily-stoic-v9';
+// 데일리 필로소피 Service Worker - 오프라인 캐싱 및 PWA 지원 (v10 - 외부 철학자 일일 자동 수집)
+const CACHE_NAME = 'daily-stoic-v10';
 const ASSETS_TO_CACHE = [
   './',
   './index.html',

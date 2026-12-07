@@ -337,7 +337,7 @@
     </div>
 
     <!-- 3. 필터 칩 바: 고정 영역 (flex-shrink-0) -->
-    <nav class="flex-shrink-0 py-1 flex gap-1.5 overflow-x-auto no-scrollbar text-xs">
+    <nav id="filterChipNav" class="flex-shrink-0 py-1 flex gap-1.5 overflow-x-auto no-scrollbar text-xs">
       <button onclick="setFilter('daily25')" data-filter="daily25" class="filter-btn active-filter px-2.5 py-1 rounded-full border transition whitespace-nowrap text-[11px]">
         ✨ 오늘의 25선
       </button>
@@ -668,11 +668,57 @@
             </div>
           </div>
 
-          <!-- 기능 설명 안내 -->
-          <div class="p-2.5 rounded-lg text-[11px] leading-relaxed" style="background-color: var(--highlight-box); color: var(--text-secondary)">
-            <p class="font-medium text-[11.5px] mb-1" style="color: var(--text-primary)">💡 <strong>동적 확장형 큐레이션 안내</strong></p>
-            • 앱을 방문하거나 새로고침할 때마다 대기 풀의 새로운 지혜가 자동으로 발굴·영구 보관됩니다.<br>
-            • 지금 즉시 새로운 명언을 라이브러리로 수혈하거나, 나만의 명언을 직접 등록할 수 있습니다.
+          <!-- 🌐 외부 철학자 일일 자동 수집 (한국어 위키인용집 연동) -->
+          <div class="p-3 rounded-xl space-y-2.5" style="background-color: var(--bg-inner); border: 1px solid var(--border-color)">
+            <div class="flex items-center justify-between gap-2">
+              <div class="flex items-center gap-1.5">
+                <span>🌐</span>
+                <h4 class="font-bold text-xs" style="color: var(--text-primary)">외부 철학자 일일 자동 수집</h4>
+              </div>
+              <button type="button" id="btnToggleExternalAuto" onclick="toggleExternalAutoFetch()" class="text-[10px] font-bold px-2.5 py-1 rounded-full transition" style="background-color: var(--accent-bg); color: var(--accent-color); border: 1px solid var(--accent-color)">
+                매일 자동 ON
+              </button>
+            </div>
+
+            <p class="text-[10.5px] leading-relaxed" style="color: var(--text-secondary)">
+              지정한 철학자들의 명언을 <strong>한국어 위키인용집</strong>에서 매일 조금씩 자동으로 가져와 서재와 Firebase에 영구 보관합니다.
+            </p>
+
+            <!-- 지정 철학자 칩 목록 -->
+            <div>
+              <div class="flex items-center justify-between mb-1.5">
+                <span class="text-[10px] font-semibold" style="color: var(--text-muted)">수집할 철학자 선택 (터치하여 켜기/끄기)</span>
+                <select id="externalDailyCountSelect" onchange="setExternalDailyCount(this.value)" class="text-[10px] font-semibold px-2 py-0.5 rounded-lg border focus:outline-none" style="background-color: var(--bg-card); border-color: var(--border-color); color: var(--text-primary)">
+                  <option value="1">매일 1개</option>
+                  <option value="2" selected>매일 2개</option>
+                  <option value="3">매일 3개</option>
+                  <option value="5">매일 5개</option>
+                </select>
+              </div>
+              <div id="externalPhilosopherChips" class="flex flex-wrap gap-1.5">
+                <!-- 스크립트에서 동적 생성 -->
+              </div>
+            </div>
+
+            <!-- 직접 철학자 추가 -->
+            <div class="flex gap-1.5 pt-0.5">
+              <input type="text" id="customPhilosopherInput" placeholder="철학자 이름 직접 추가 (예: 파스칼, 공자, 장자)" onkeydown="if (event.key === 'Enter') { event.preventDefault(); addCustomExternalPhilosopher(); }" class="flex-1 px-2.5 py-1.5 rounded-lg border text-[11px] focus:outline-none" style="background-color: var(--bg-card); border-color: var(--border-color); color: var(--text-primary)">
+              <button type="button" onclick="addCustomExternalPhilosopher()" class="px-3 py-1.5 rounded-lg text-[11px] font-semibold transition hover:opacity-90 flex-shrink-0" style="background-color: var(--accent-bg); color: var(--accent-color); border: 1px solid var(--accent-color)">
+                + 추가
+              </button>
+            </div>
+
+            <!-- 지금 즉시 외부 수집 버튼 + 상태 -->
+            <button type="button" id="btnFetchExternalNow" onclick="fetchDailyExternalQuotes(true)" class="w-full py-2.5 px-3 rounded-xl flex items-center justify-between transition font-semibold text-xs shadow-sm hover:opacity-90" style="background-color: var(--accent-bg); color: var(--accent-color); border: 1px solid var(--accent-color)">
+              <div class="flex items-center gap-2">
+                <span>🌍</span>
+                <span>지정 철학자 명언 지금 외부에서 가져오기</span>
+              </div>
+              <span class="text-[10px] px-2 py-0.5 rounded-full" style="background-color: var(--bg-card); color: var(--accent-color)">실시간 수집</span>
+            </button>
+            <p id="externalFetchStatusText" class="text-[10px] text-center" style="color: var(--text-muted)">
+              한국어 위키인용집(ko.wikiquote.org) 연동 대기 중
+            </p>
           </div>
 
           <!-- 액션 버튼 목록 -->
