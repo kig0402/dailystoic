@@ -307,6 +307,14 @@
           </svg>
         </button>
 
+        <!-- Firebase 클라우드 자동동기화 -->
+        <button id="btnFirebaseAccount" onclick="openFirebaseModal()" title="Firebase 클라우드 자동동기화 (로그인 필요)" class="p-1.5 rounded-full hover:bg-black/5 dark:hover:bg-white/5 transition relative flex items-center justify-center" style="color: var(--text-secondary)">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 15a4 4 0 004 4h9a5 5 0 10-.1-9.999 5.002 5.002 0 10-9.78 2.096A4.001 4.001 0 003 15z"></path>
+          </svg>
+          <span id="fbConnectedDot" class="absolute top-1 right-1 w-2 h-2 rounded-full bg-emerald-500 ring-1 ring-white hidden"></span>
+        </button>
+
         <!-- 보관함 열기 -->
         <button onclick="openBookmarksModal()" title="보관함 열기" class="p-1.5 rounded-full hover:bg-black/5 dark:hover:bg-white/5 transition relative" style="color: var(--text-secondary)">
           <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -783,7 +791,89 @@
       </div>
     </div>
 
+    <!-- 10. Firebase 클라우드 자동동기화 모달 -->
+    <div id="fbAccountModal" class="fixed inset-0 bg-black/55 backdrop-blur-sm z-50 flex items-end sm:items-center justify-center hidden" onclick="if (event.target === this) closeFirebaseModal()">
+      <div class="w-full max-w-md max-h-[88vh] rounded-t-3xl sm:rounded-3xl p-4 flex flex-col overflow-hidden" style="background-color: var(--bg-card); color: var(--text-primary); border: 1px solid var(--border-color); box-shadow: var(--card-shadow)">
+        
+        <!-- 헤더 -->
+        <div class="flex items-center justify-between pb-3 border-b flex-shrink-0" style="border-color: var(--border-color)">
+          <div class="flex items-center gap-2">
+            <span class="text-base">🔥</span>
+            <div>
+              <h3 class="font-serif font-bold text-sm" style="color: var(--text-primary)">Firebase 클라우드 동기화</h3>
+              <p class="text-[10px]" style="color: var(--text-muted)">하루투두·산책로그 계정으로 명언과 즐겨찾기 영구 보존</p>
+            </div>
+          </div>
+          <button onclick="closeFirebaseModal()" aria-label="닫기" class="p-1.5 rounded-full hover:opacity-80 transition" style="color: var(--text-secondary); background-color: var(--bg-inner)">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path>
+            </svg>
+          </button>
+        </div>
+
+        <!-- 로그아웃 상태: 로그인 / 가입 폼 -->
+        <form id="fbAuthForm" onsubmit="handleFirebaseLogin(event)" class="py-3 space-y-3 text-xs">
+          <p class="text-[11px] leading-relaxed p-2.5 rounded-xl" style="background-color: var(--highlight-box); color: var(--text-secondary)">
+            기존 <strong>하루투두(HaruTodo) · 산책로그(WalkLog)</strong>와 동일한 이메일·비밀번호로 로그인하면 즐겨찾기, 추가 발굴 명언, 직접 등록한 명언과 테마 설정이 클라우드에 자동 백업·실시간 동기화됩니다.
+          </p>
+
+          <div>
+            <label class="block text-[11px] font-semibold mb-1" style="color: var(--text-secondary)">이메일</label>
+            <input type="email" id="fbEmailInput" autocomplete="email" required placeholder="example@email.com" class="w-full px-3 py-2 rounded-xl border text-xs focus:outline-none" style="background-color: var(--bg-inner); border-color: var(--border-color); color: var(--text-primary)">
+          </div>
+
+          <div>
+            <label class="block text-[11px] font-semibold mb-1" style="color: var(--text-secondary)">비밀번호 (6자 이상)</label>
+            <input type="password" id="fbPasswordInput" autocomplete="current-password" minlength="6" required placeholder="비밀번호 입력" class="w-full px-3 py-2 rounded-xl border text-xs focus:outline-none" style="background-color: var(--bg-inner); border-color: var(--border-color); color: var(--text-primary)">
+          </div>
+
+          <div id="fbAuthError" class="text-[11px] text-rose-600 dark:text-rose-400 font-medium min-h-[16px]" role="status"></div>
+
+          <div class="flex gap-2 pt-1">
+            <button type="button" onclick="handleFirebaseSignup()" class="flex-1 py-2.5 rounded-xl text-xs font-semibold border transition hover:opacity-85" style="background-color: var(--bg-inner); border-color: var(--border-color); color: var(--text-secondary)">
+              계정 만들기
+            </button>
+            <button type="submit" class="flex-1 py-2.5 rounded-xl text-xs font-semibold shadow-sm transition hover:opacity-90" style="background-color: var(--accent-bg); color: var(--accent-color); border: 1px solid var(--accent-color)">
+              로그인
+            </button>
+          </div>
+        </form>
+
+        <!-- 로그인 상태: 연결 정보 및 수동 동기화 -->
+        <div id="fbLoggedInView" class="hidden py-3 space-y-3 text-xs">
+          <div class="p-3.5 rounded-2xl border space-y-1.5" style="background-color: var(--bg-inner); border-color: var(--border-color)">
+            <div class="flex items-center justify-between">
+              <span class="inline-flex items-center gap-1.5 text-[11px] font-bold text-emerald-600 dark:text-emerald-400">
+                <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+                클라우드 연결됨
+              </span>
+              <span id="fbSyncSummaryCount" class="text-[10px] font-mono px-2 py-0.5 rounded-full" style="background-color: var(--accent-bg); color: var(--accent-color)">
+                즐겨찾기 0 · 확장 명언 0
+              </span>
+            </div>
+            <div id="fbUserEmailText" class="font-semibold text-sm break-all" style="color: var(--text-primary)">--</div>
+            <div id="fbSyncDetailText" class="text-[11px]" style="color: var(--text-muted)">실시간 자동동기화 활성</div>
+          </div>
+
+          <div class="flex gap-2">
+            <button type="button" onclick="manualFirebaseSync()" class="flex-1 py-2.5 rounded-xl text-xs font-semibold transition hover:opacity-90" style="background-color: var(--accent-bg); color: var(--accent-color); border: 1px solid var(--accent-color)">
+              지금 동기화
+            </button>
+            <button type="button" onclick="handleFirebaseLogout()" class="px-4 py-2.5 rounded-xl text-xs font-semibold border transition hover:opacity-85 text-rose-600 dark:text-rose-400" style="background-color: var(--bg-inner); border-color: var(--border-color)">
+              로그아웃
+            </button>
+          </div>
+        </div>
+
+      </div>
+    </div>
+
   </div>
+
+  <!-- Firebase SDK (HaruTodo / WalkLog 동일 프로젝트) -->
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
 
   <!-- 데이터 및 앱 스크립트 로드 -->
   <script src="./quotes.js"></script>

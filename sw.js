@@ -1,5 +1,5 @@
-// 데일리 필로소피 Service Worker - 오프라인 캐싱 및 PWA 지원 (v8 - 즐겨찾기 가로 카드 & 전용 스와이프 뷰)
-const CACHE_NAME = 'daily-stoic-v8';
+// 데일리 필로소피 Service Worker - 오프라인 캐싱 및 PWA 지원 (v9 - Firebase 클라우드 자동동기화)
+const CACHE_NAME = 'daily-stoic-v9';
 const ASSETS_TO_CACHE = [
   './',
   './index.html',

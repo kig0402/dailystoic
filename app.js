@@ -67,10 +67,13 @@ function loadCustomCatalog() {
 }
 
 // 동적 카탈로그 저장
-function saveCustomCatalog() {
+function saveCustomCatalog(skipCloud = false) {
   const customQuotes = ACTIVE_CATALOG.filter(q => q.isCustom || q.id > 150);
   localStorage.setItem('stoic_custom_quotes', JSON.stringify(customQuotes));
   updateDynamicTabCounts();
+  if (!skipCloud && typeof scheduleFirebaseSync === 'function') {
+    scheduleFirebaseSync();
+  }
 }
 
 // 자동 발굴 엔진: 앱 방문/새로고침 시 대기 풀에서 새로운 지혜 자동 유입
@@ -333,6 +336,9 @@ function initApp() {
 
   // 자정 갱신 타이머
   startMidnightCheckTimer();
+
+  // Firebase 클라우드 자동동기화 초기화 (HaruTodo / WalkLog 동일 계정)
+  initFirebase();
 }
 
 // 상단 필터 탭들의 실시간 명언 수량 동적 표기 갱신
@@ -618,6 +624,7 @@ function toggleBookmark() {
   localStorage.setItem('stoic_bookmarks', JSON.stringify(state.bookmarks));
   updateBookmarkCount();
   renderCard();
+  scheduleFirebaseSync();
 }
 
 function updateBookmarkCount() {
@@ -792,6 +799,7 @@ function removeBookmarkById(quoteId, nextDeckIdx = 0) {
     localStorage.setItem('stoic_bookmarks', JSON.stringify(state.bookmarks));
     updateBookmarkCount();
     renderCard();
+    scheduleFirebaseSync();
     showToast("보관함에서 제거되었습니다.");
   }
   renderBookmarkDeck(nextDeckIdx);
@@ -897,6 +905,7 @@ function removeCurrentFavBookmark() {
     localStorage.setItem('stoic_bookmarks', JSON.stringify(state.bookmarks));
     updateBookmarkCount();
     renderCard();
+    scheduleFirebaseSync();
     showToast("보관함에서 제거되었습니다.");
   }
 
@@ -977,7 +986,7 @@ function showToast(message) {
   }, 2600);
 }
 
-function applyTheme(themeName) {
+function applyTheme(themeName, skipCloud = false) {
   state.currentTheme = themeName;
   localStorage.setItem('stoic_theme', themeName);
   
@@ -989,6 +998,10 @@ function applyTheme(themeName) {
     document.body.classList.add('dark');
   } else {
     document.body.classList.remove('dark');
+  }
+
+  if (!skipCloud && typeof scheduleFirebaseSync === 'function') {
+    scheduleFirebaseSync();
   }
 }
 
@@ -1006,6 +1019,7 @@ function cycleFontSize() {
   const labels = ["글자 크기: 작게", "글자 크기: 보통", "글자 크기: 크게"];
   showToast(labels[state.fontSizeLevel]);
   renderCard();
+  scheduleFirebaseSync();
 }
 
 function toggleSound() {
@@ -1013,6 +1027,7 @@ function toggleSound() {
   localStorage.setItem('stoic_sound', state.soundEnabled);
   showToast(state.soundEnabled ? "명상 차임벨 소리 켜짐 🔔" : "효과음 꺼짐 🔕");
   if (state.soundEnabled) playGentleChime();
+  scheduleFirebaseSync();
 }
 
 function playGentleChime() {
@@ -1092,6 +1107,21 @@ function setupEventListeners() {
   }
 
   window.addEventListener('keydown', (e) => {
+    const tag = document.activeElement && document.activeElement.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+      if (e.key === 'Escape') {
+        closeFirebaseModal();
+        closeAddQuoteModal();
+      }
+      return;
+    }
+
+    const fbModal = document.getElementById('fbAccountModal');
+    if (fbModal && !fbModal.classList.contains('hidden')) {
+      if (e.key === 'Escape') closeFirebaseModal();
+      return;
+    }
+
     if (state.bookmarkViewMode === 'reader') {
       if (e.key === 'ArrowRight' || e.key === ' ') {
         e.preventDefault();
@@ -1143,6 +1173,540 @@ function handleSwipe() {
     } else {
       prevQuote();
     }
+  }
+}
+
+// -------------------------------------------------------------
+// [7] Firebase 클라우드 자동동기화 (HaruTodo / WalkLog 동일 프로젝트)
+// -------------------------------------------------------------
+
+const FIREBASE_CONFIG = {
+  apiKey: 'AIzaSyC2NldXqWXiAXWoekIJBFnNuxy6LJVm_xo',
+  authDomain: 'harutodo-bf5c7.firebaseapp.com',
+  projectId: 'harutodo-bf5c7',
+  storageBucket: 'harutodo-bf5c7.firebasestorage.app',
+  messagingSenderId: '638228683055',
+  appId: '1:638228683055:web:67a7b6f007a54d86d7e9da'
+};
+
+const FB_PENDING_KEY = 'dailystoic-fb-pending-v1';
+const FB_SYNCED_UID_KEY = 'dailystoic-fb-synced-uid-v1';
+
+let fbApp = null;
+let fbAuth = null;
+let fbDb = null;
+let fbUser = null;
+let fbReady = false;
+let fbInitialized = false;
+let fbApplyingRemote = false;
+let fbSaving = false;
+let fbSaveQueued = false;
+let fbSyncTimer = null;
+let fbLastRefreshAt = 0;
+let fbUnsubs = [];
+let fbSyncedQuotes = new Map();
+let fbSyncedMetaJson = '';
+let fbLastCloudStatus = '';
+let fbPendingSync = localStorage.getItem(FB_PENDING_KEY) === '1';
+
+function setFbPendingSync(flag) {
+  fbPendingSync = Boolean(flag);
+  try {
+    if (fbPendingSync) localStorage.setItem(FB_PENDING_KEY, '1');
+    else localStorage.removeItem(FB_PENDING_KEY);
+  } catch {}
+}
+
+function fbQuoteDocId(id) {
+  return String(id || '').replace(/[\/.#$\[\]]/g, '_');
+}
+
+function fbUserRef() {
+  if (!fbDb || !fbUser) return null;
+  return fbDb.collection('haru_users').doc(fbUser.uid);
+}
+
+function fbClearUnsubs() {
+  fbUnsubs.forEach((fn) => {
+    try { fn(); } catch {}
+  });
+  fbUnsubs = [];
+}
+
+function firebaseErrorMsg(err) {
+  const code = String((err && err.code) || '');
+  if (code.includes('invalid-credential') || code.includes('wrong-password') || code.includes('user-not-found')) {
+    return '이메일 또는 비밀번호가 올바르지 않아요.';
+  }
+  if (code.includes('email-already-in-use')) {
+    return '이미 가입된 이메일입니다. [로그인]을 눌러 주세요.';
+  }
+  if (code.includes('weak-password')) {
+    return '비밀번호는 6자 이상으로 설정해 주세요.';
+  }
+  if (code.includes('invalid-email')) {
+    return '올바른 이메일 형식을 입력해 주세요.';
+  }
+  if (code.includes('network-request-failed')) {
+    return 'Firebase 서버에 연결하지 못했어요. 네트워크를 확인해 주세요.';
+  }
+  return (err && err.message) || 'Firebase 로그인 중 오류가 발생했어요.';
+}
+
+function openFirebaseModal() {
+  const modal = document.getElementById('fbAccountModal');
+  const errEl = document.getElementById('fbAuthError');
+  if (errEl) errEl.textContent = '';
+  updateFirebaseUI();
+  if (modal) modal.classList.remove('hidden');
+}
+
+function closeFirebaseModal() {
+  const modal = document.getElementById('fbAccountModal');
+  if (modal) modal.classList.add('hidden');
+}
+
+function updateFirebaseUI(statusNote) {
+  if (statusNote) fbLastCloudStatus = statusNote;
+  const headerBtn = document.getElementById('btnFirebaseAccount');
+  const dotEl = document.getElementById('fbConnectedDot');
+  const authForm = document.getElementById('fbAuthForm');
+  const loggedInView = document.getElementById('fbLoggedInView');
+  const emailEl = document.getElementById('fbUserEmailText');
+  const detailEl = document.getElementById('fbSyncDetailText');
+  const summaryEl = document.getElementById('fbSyncSummaryCount');
+
+  const connected = Boolean(fbReady && fbUser);
+  if (headerBtn) {
+    headerBtn.style.color = connected ? 'var(--accent-color)' : 'var(--text-secondary)';
+    headerBtn.title = connected
+      ? `Firebase 연결됨 (${fbUser.email || ''})`
+      : 'Firebase 클라우드 자동동기화 (로그인 필요)';
+  }
+  if (dotEl) {
+    dotEl.classList.toggle('hidden', !connected);
+  }
+  if (authForm && loggedInView) {
+    authForm.classList.toggle('hidden', connected);
+    loggedInView.classList.toggle('hidden', !connected);
+  }
+  if (emailEl && connected) {
+    emailEl.textContent = fbUser.email || fbUser.uid;
+  }
+  if (detailEl && connected) {
+    detailEl.textContent = fbLastCloudStatus || '실시간 자동동기화 활성';
+  }
+  if (summaryEl && connected) {
+    const customCount = ACTIVE_CATALOG.filter(q => q.isCustom || q.id > 150).length;
+    summaryEl.textContent = `즐겨찾기 ${state.bookmarks.length} · 확장 명언 ${customCount}`;
+  }
+}
+
+function fbBuildMetaObj() {
+  return {
+    bookmarks: [...state.bookmarks],
+    theme: state.currentTheme,
+    fontSizeLevel: state.fontSizeLevel,
+    soundEnabled: state.soundEnabled
+  };
+}
+
+function fbApplyMetaObj(obj, mergeBookmarks = false) {
+  if (!obj || typeof obj !== 'object') return false;
+  let changed = false;
+
+  if (Array.isArray(obj.bookmarks)) {
+    const nextBookmarks = mergeBookmarks
+      ? Array.from(new Set([...obj.bookmarks, ...state.bookmarks]))
+      : [...obj.bookmarks];
+    if (JSON.stringify(nextBookmarks) !== JSON.stringify(state.bookmarks)) {
+      state.bookmarks = nextBookmarks;
+      localStorage.setItem('stoic_bookmarks', JSON.stringify(state.bookmarks));
+      updateBookmarkCount();
+      changed = true;
+    }
+  }
+
+  if (obj.theme && obj.theme !== state.currentTheme) {
+    applyTheme(obj.theme, true);
+    changed = true;
+  }
+
+  if (typeof obj.fontSizeLevel === 'number' && obj.fontSizeLevel !== state.fontSizeLevel) {
+    state.fontSizeLevel = obj.fontSizeLevel;
+    localStorage.setItem('stoic_fontsize', state.fontSizeLevel);
+    changed = true;
+  }
+
+  if (typeof obj.soundEnabled === 'boolean' && obj.soundEnabled !== state.soundEnabled) {
+    state.soundEnabled = obj.soundEnabled;
+    localStorage.setItem('stoic_sound', state.soundEnabled);
+    changed = true;
+  }
+
+  return changed;
+}
+
+async function fbCommitOps(ops) {
+  if (!fbDb || !ops.length) return;
+  const CHUNK = 400;
+  for (let i = 0; i < ops.length; i += CHUNK) {
+    const batch = fbDb.batch();
+    const slice = ops.slice(i, i + CHUNK);
+    slice.forEach((op) => {
+      if (op.type === 'delete') batch.delete(op.ref);
+      else if (op.merge) batch.set(op.ref, op.data, { merge: true });
+      else batch.set(op.ref, op.data);
+    });
+    await batch.commit();
+  }
+}
+
+function scheduleFirebaseSync() {
+  if (!fbReady || !fbUser || fbApplyingRemote) return;
+  setFbPendingSync(true);
+  clearTimeout(fbSyncTimer);
+  fbSyncTimer = setTimeout(() => {
+    fbSyncTimer = null;
+    pushDiffToFirebase(false);
+  }, 700);
+}
+
+async function pushDiffToFirebase(force = false) {
+  if (!fbReady || !fbUser || (!fbInitialized && !force)) return false;
+  if (!navigator.onLine) {
+    setFbPendingSync(true);
+    updateFirebaseUI('오프라인 (연결 시 자동 업로드)');
+    return false;
+  }
+  if (fbSaving) {
+    fbSaveQueued = true;
+    return false;
+  }
+
+  fbSaving = true;
+  updateFirebaseUI('클라우드 저장 중...');
+  try {
+    const uRef = fbUserRef();
+    const quotesCol = uRef.collection('dailystoic_quotes');
+    const metaRef = uRef.collection('dailystoic_meta').doc('state');
+    const nowIso = new Date().toISOString();
+    const ops = [];
+
+    const nextQuotesMap = new Map();
+    const customQuotes = ACTIVE_CATALOG.filter(q => q && (q.isCustom || q.id > 150));
+    customQuotes.forEach((q) => {
+      const docId = fbQuoteDocId(q.id);
+      const payload = JSON.stringify(q);
+      nextQuotesMap.set(docId, payload);
+      if (fbSyncedQuotes.get(docId) !== payload) {
+        ops.push({ type: 'set', ref: quotesCol.doc(docId), data: { payload, updatedAt: nowIso } });
+      }
+    });
+
+    const metaJson = JSON.stringify(fbBuildMetaObj());
+    if (metaJson !== fbSyncedMetaJson) {
+      ops.push({ type: 'set', ref: metaRef, data: { payload: metaJson, updatedAt: nowIso } });
+    }
+
+    if (ops.length > 0) {
+      await fbCommitOps(ops);
+    }
+
+    fbSyncedQuotes = nextQuotesMap;
+    fbSyncedMetaJson = metaJson;
+    setFbPendingSync(false);
+    try { localStorage.setItem(FB_SYNCED_UID_KEY, fbUser.uid); } catch {}
+    const tStr = new Date().toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' });
+    updateFirebaseUI(`자동동기화 완료 (${tStr})`);
+    return true;
+  } catch (err) {
+    console.error('Firebase push error:', err);
+    setFbPendingSync(true);
+    updateFirebaseUI('동기화 대기 중 (재시도 예정)');
+    return false;
+  } finally {
+    fbSaving = false;
+    updateFirebaseUI();
+    if (fbSaveQueued) {
+      fbSaveQueued = false;
+      setTimeout(() => pushDiffToFirebase(false), 300);
+    }
+  }
+}
+
+async function refreshFirebaseCloud(forceRender = false) {
+  if (!fbDb || !fbUser) return false;
+  const uRef = fbUserRef();
+  try {
+    updateFirebaseUI('클라우드 불러오는 중...');
+    const [qSnap, mDoc] = await Promise.all([
+      uRef.collection('dailystoic_quotes').get({ source: 'server' }).catch(() => uRef.collection('dailystoic_quotes').get()),
+      uRef.collection('dailystoic_meta').doc('state').get({ source: 'server' }).catch(() => uRef.collection('dailystoic_meta').doc('state').get())
+    ]);
+
+    const srvQuotes = [];
+    const nextQuotesMap = new Map();
+    qSnap.forEach((doc) => {
+      const pl = doc.data() && doc.data().payload;
+      if (typeof pl === 'string') {
+        try {
+          const obj = JSON.parse(pl);
+          if (obj && obj.id) {
+            srvQuotes.push(obj);
+            nextQuotesMap.set(doc.id, pl);
+          }
+        } catch {}
+      }
+    });
+
+    const isFirstSyncForUid = localStorage.getItem(FB_SYNCED_UID_KEY) !== fbUser.uid;
+    const shouldMergeLocal = isFirstSyncForUid || fbPendingSync;
+
+    let catalogChanged = false;
+    let metaChanged = false;
+
+    fbApplyingRemote = true;
+    try {
+      // 클라우드 확장/커스텀 명언을 ACTIVE_CATALOG에 병합
+      const existingIds = new Set(ACTIVE_CATALOG.map(q => q.id));
+      srvQuotes.forEach((q) => {
+        if (!existingIds.has(q.id)) {
+          ACTIVE_CATALOG.push(q);
+          existingIds.add(q.id);
+          catalogChanged = true;
+        }
+      });
+
+      if (catalogChanged) {
+        saveCustomCatalog(true);
+      }
+
+      const mPayload = mDoc.exists ? (mDoc.data() && mDoc.data().payload) : '';
+      if (typeof mPayload === 'string' && mPayload) {
+        try {
+          metaChanged = fbApplyMetaObj(JSON.parse(mPayload), shouldMergeLocal);
+          fbSyncedMetaJson = mPayload;
+        } catch {}
+      }
+
+      fbSyncedQuotes = nextQuotesMap;
+    } finally {
+      fbApplyingRemote = false;
+    }
+
+    fbInitialized = true;
+    fbLastRefreshAt = Date.now();
+    try { localStorage.setItem(FB_SYNCED_UID_KEY, fbUser.uid); } catch {}
+
+    if (forceRender || catalogChanged || metaChanged) {
+      renderCurrentView();
+      if (state.bookmarkViewMode === 'deck') {
+        renderBookmarkDeck(state.favCurrentIndex);
+      } else if (state.bookmarkViewMode === 'reader') {
+        state.bookmarkedList = getBookmarkedQuotes();
+        if (state.bookmarkedList.length > 0) {
+          state.favCurrentIndex = Math.min(state.favCurrentIndex, state.bookmarkedList.length - 1);
+          renderFavCard();
+        } else {
+          backToBookmarkDeck();
+        }
+      }
+    }
+
+    if (shouldMergeLocal) {
+      await pushDiffToFirebase(true);
+    } else {
+      const tStr = new Date().toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' });
+      updateFirebaseUI(`실시간 동기화 연결됨 (${tStr})`);
+    }
+    return true;
+  } catch (err) {
+    console.error('Firebase refresh error:', err);
+    updateFirebaseUI('클라우드 불러오기 오류');
+    return false;
+  }
+}
+
+function subscribeFirebaseRealtime() {
+  fbClearUnsubs();
+  const uRef = fbUserRef();
+  if (!uRef) return;
+  const onErr = (err) => console.warn('Firebase realtime error:', err);
+
+  fbUnsubs.push(
+    uRef.collection('dailystoic_quotes').onSnapshot((snap) => {
+      if (!fbInitialized || fbSaving || fbSyncTimer || (snap.metadata && snap.metadata.hasPendingWrites)) return;
+      let changed = false;
+      fbApplyingRemote = true;
+      try {
+        const existingIds = new Set(ACTIVE_CATALOG.map(q => q.id));
+        snap.docChanges().forEach((chg) => {
+          if (chg.type !== 'removed') {
+            const docId = chg.doc.id;
+            const pl = chg.doc.data() && chg.doc.data().payload;
+            if (typeof pl === 'string' && pl !== fbSyncedQuotes.get(docId)) {
+              try {
+                const obj = JSON.parse(pl);
+                if (obj && obj.id && !existingIds.has(obj.id)) {
+                  ACTIVE_CATALOG.push(obj);
+                  existingIds.add(obj.id);
+                  changed = true;
+                }
+                fbSyncedQuotes.set(docId, pl);
+              } catch {}
+            }
+          }
+        });
+        if (changed) saveCustomCatalog(true);
+      } finally {
+        fbApplyingRemote = false;
+      }
+      if (changed) {
+        renderCurrentView();
+        const tStr = new Date().toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' });
+        updateFirebaseUI(`실시간 동기화됨 (${tStr})`);
+      }
+    }, onErr)
+  );
+
+  fbUnsubs.push(
+    uRef.collection('dailystoic_meta').doc('state').onSnapshot((doc) => {
+      if (!fbInitialized || fbSaving || fbSyncTimer || !doc.exists || (doc.metadata && doc.metadata.hasPendingWrites)) return;
+      const pl = doc.data() && doc.data().payload;
+      if (typeof pl !== 'string' || pl === fbSyncedMetaJson) return;
+      let changed = false;
+      fbApplyingRemote = true;
+      try {
+        changed = fbApplyMetaObj(JSON.parse(pl), false);
+        fbSyncedMetaJson = pl;
+      } catch {} finally {
+        fbApplyingRemote = false;
+      }
+      if (changed) {
+        renderCard();
+        if (state.bookmarkViewMode === 'deck') {
+          renderBookmarkDeck(state.favCurrentIndex);
+        }
+        const tStr = new Date().toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' });
+        updateFirebaseUI(`실시간 동기화됨 (${tStr})`);
+      }
+    }, onErr)
+  );
+}
+
+async function handleFirebaseLogin(event) {
+  event.preventDefault();
+  const email = (document.getElementById('fbEmailInput').value || '').trim();
+  const pw = document.getElementById('fbPasswordInput').value || '';
+  const errEl = document.getElementById('fbAuthError');
+  if (errEl) errEl.textContent = '';
+
+  if (!fbReady || !fbAuth) {
+    showToast('Firebase 초기화 중입니다. 잠시 후 다시 시도해 주세요.');
+    return;
+  }
+
+  try {
+    await fbAuth.signInWithEmailAndPassword(email, pw);
+    document.getElementById('fbPasswordInput').value = '';
+    showToast('🔥 Firebase 로그인 완료! 클라우드 자동동기화를 시작합니다.');
+  } catch (err) {
+    if (errEl) errEl.textContent = firebaseErrorMsg(err);
+  }
+}
+
+async function handleFirebaseSignup() {
+  const email = (document.getElementById('fbEmailInput').value || '').trim();
+  const pw = document.getElementById('fbPasswordInput').value || '';
+  const errEl = document.getElementById('fbAuthError');
+  if (errEl) errEl.textContent = '';
+
+  if (!fbReady || !fbAuth) {
+    showToast('Firebase 초기화 중입니다. 잠시 후 다시 시도해 주세요.');
+    return;
+  }
+  if (!email || pw.length < 6) {
+    if (errEl) errEl.textContent = '이메일과 6자 이상의 비밀번호를 입력해 주세요.';
+    return;
+  }
+
+  try {
+    await fbAuth.createUserWithEmailAndPassword(email, pw);
+    document.getElementById('fbPasswordInput').value = '';
+    showToast('🔥 계정을 만들고 클라우드 자동동기화를 시작했습니다!');
+  } catch (err) {
+    if (errEl) errEl.textContent = firebaseErrorMsg(err);
+  }
+}
+
+async function manualFirebaseSync() {
+  if (!fbUser) {
+    showToast('먼저 Firebase에 로그인해 주세요.');
+    return;
+  }
+  showToast('Firebase 클라우드와 동기화 중...');
+  await refreshFirebaseCloud(true);
+  await pushDiffToFirebase(true);
+  showToast('🔥 Firebase 클라우드 동기화 완료!');
+}
+
+async function handleFirebaseLogout() {
+  if (!fbAuth) return;
+  try {
+    fbClearUnsubs();
+    await fbAuth.signOut();
+    fbUser = null;
+    fbInitialized = false;
+    fbSyncedQuotes.clear();
+    fbSyncedMetaJson = '';
+    updateFirebaseUI('로그아웃됨');
+    showToast('Firebase 로그아웃했습니다.');
+  } catch (err) {
+    showToast(firebaseErrorMsg(err));
+  }
+}
+
+function initFirebase(attempt = 0) {
+  if (!window.firebase || !window.firebase.auth || !window.firebase.firestore) {
+    if (attempt < 15) {
+      setTimeout(() => initFirebase(attempt + 1), 300);
+    }
+    return;
+  }
+  try {
+    fbApp = window.firebase.apps.length ? window.firebase.app() : window.firebase.initializeApp(FIREBASE_CONFIG);
+    fbAuth = window.firebase.auth();
+    fbDb = window.firebase.firestore();
+    fbReady = true;
+
+    fbAuth.onAuthStateChanged(async (user) => {
+      fbUser = user || null;
+      fbInitialized = false;
+      fbClearUnsubs();
+      updateFirebaseUI();
+
+      if (fbUser) {
+        await refreshFirebaseCloud(true);
+        subscribeFirebaseRealtime();
+      }
+    });
+
+    window.addEventListener('online', () => {
+      if (fbUser && fbPendingSync) {
+        pushDiffToFirebase(true);
+      }
+    });
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && fbUser && Date.now() - fbLastRefreshAt > 20000) {
+        refreshFirebaseCloud(false);
+      }
+    });
+
+    updateFirebaseUI();
+  } catch (err) {
+    console.error('Firebase init error:', err);
   }
 }
 
