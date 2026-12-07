@@ -21,7 +21,14 @@ const state = {
   touchStartX: 0,
   touchEndX: 0,
   touchStartY: 0,
-  touchEndY: 0
+  touchEndY: 0,
+  bookmarkViewMode: 'closed', // 'closed' | 'deck' | 'reader'
+  bookmarkedList: [],
+  favCurrentIndex: 0,
+  favTouchStartX: 0,
+  favTouchEndX: 0,
+  favTouchStartY: 0,
+  favTouchEndY: 0
 };
 
 // 철학자 프로필 사진/상징 및 설명 맵
@@ -621,51 +628,316 @@ function updateBookmarkCount() {
   }
 }
 
+function getBookmarkedQuotes() {
+  const catalogById = new Map(ACTIVE_CATALOG.map(q => [q.id, q]));
+  return state.bookmarks
+    .map(id => catalogById.get(id))
+    .filter(Boolean);
+}
+
 function openBookmarksModal() {
   const modal = document.getElementById('bookmarkModal');
-  const listEl = document.getElementById('bookmarkListContainer');
-  if (!modal || !listEl) return;
+  const deckView = document.getElementById('bookmarkDeckView');
+  const readerView = document.getElementById('bookmarkReaderView');
+  if (!modal || !deckView || !readerView) return;
 
-  listEl.innerHTML = '';
-  
-  if (state.bookmarks.length === 0) {
-    listEl.innerHTML = `
-      <div class="text-center py-12 opacity-60">
-        <span class="text-4xl block mb-2">⭐</span>
-        <p>아직 보관된 명언이 없습니다.</p>
-        <p class="text-xs mt-1">마음에 드는 명언의 별표를 눌러 간직해보세요.</p>
-      </div>
-    `;
-  } else {
-    const bookmarkedQuotes = ACTIVE_CATALOG.filter(q => state.bookmarks.includes(q.id));
-    bookmarkedQuotes.forEach(q => {
-      const item = document.createElement('div');
-      item.className = "p-3.5 rounded-xl border border-stone-200/40 dark:border-stone-700/50 bg-white/50 dark:bg-stone-800/50 hover:bg-stone-100/50 transition cursor-pointer mb-2";
-      item.innerHTML = `
-        <div class="flex items-center justify-between mb-1">
-          <span class="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-stone-200/70 dark:bg-stone-700/70 text-stone-700 dark:text-stone-300">${q.author}</span>
-          <span class="text-[10px] opacity-50">${q.theme || ''}</span>
-        </div>
-        <p class="font-serif text-xs sm:text-sm font-medium line-clamp-2 mb-1">"${q.quote}"</p>
-        <p class="text-[10px] opacity-70 line-clamp-1">${q.title}</p>
-      `;
-      item.onclick = () => {
-        setFilter('all');
-        const targetIdx = state.filteredQuotes.findIndex(item => item.id === q.id);
-        if (targetIdx !== -1) state.currentIndex = targetIdx;
-        closeBookmarksModal();
-        renderCard();
-      };
-      listEl.appendChild(item);
-    });
+  state.bookmarkedList = getBookmarkedQuotes();
+  state.bookmarkViewMode = 'deck';
+
+  readerView.classList.add('hidden');
+  deckView.classList.remove('hidden');
+  renderBookmarkDeck();
+  modal.classList.remove('hidden');
+}
+
+function renderBookmarkDeck(scrollToIdx = 0) {
+  const listEl = document.getElementById('bookmarkListContainer');
+  const dotsEl = document.getElementById('bookmarkDotsContainer');
+  const countBadge = document.getElementById('bookmarkDeckCount');
+  if (!listEl) return;
+
+  state.bookmarkedList = getBookmarkedQuotes();
+  const bookmarkedQuotes = state.bookmarkedList;
+
+  if (countBadge) {
+    countBadge.textContent = `${bookmarkedQuotes.length}선`;
   }
 
-  modal.classList.remove('hidden');
+  listEl.innerHTML = '';
+  if (dotsEl) dotsEl.innerHTML = '';
+
+  if (bookmarkedQuotes.length === 0) {
+    listEl.innerHTML = `
+      <div class="text-center py-14 px-6">
+        <span class="text-4xl block mb-2.5">⭐</span>
+        <p class="font-serif font-semibold text-sm" style="color: var(--text-primary)">아직 보관된 명언이 없습니다.</p>
+        <p class="text-xs mt-1.5 leading-relaxed" style="color: var(--text-muted)">마음에 드는 명언 카드 우측 상단의 별표를 눌러<br>나만의 철학 서재에 간직해보세요.</p>
+      </div>
+    `;
+    return;
+  }
+
+  const carousel = document.createElement('div');
+  carousel.id = 'bookmarkCarousel';
+  carousel.className = 'bookmark-carousel no-scrollbar';
+
+  bookmarkedQuotes.forEach((q, idx) => {
+    const pInfo = PHILOSOPHER_INFO[q.author] || { icon: '📖' };
+    const card = document.createElement('div');
+    card.className = 'bookmark-preview-card' + (idx === scrollToIdx ? ' is-centered' : '');
+    card.dataset.index = idx;
+
+    card.innerHTML = `
+      <div>
+        <div class="flex items-center justify-between gap-2 pb-2.5 mb-3 border-b" style="border-color: var(--border-color)">
+          <div class="flex items-center gap-1.5 min-w-0">
+            <span class="text-base flex-shrink-0">${pInfo.icon}</span>
+            <span class="text-xs font-bold truncate" style="color: var(--text-primary)">${q.author}</span>
+          </div>
+          <div class="flex items-center gap-1 flex-shrink-0">
+            <span class="text-[10px] font-semibold px-2 py-0.5 rounded-full" style="background-color: var(--accent-bg); color: var(--accent-color)">${q.theme || '지혜'}</span>
+            <button type="button" data-remove-id="${q.id}" title="즐겨찾기 해제" class="p-1 rounded-full text-amber-500 hover:opacity-75 transition">
+              <svg class="w-3.5 h-3.5 fill-current" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11.049 2.927c.3-.921 1.603-.921 1.902 0l1.519 4.674a1 1 0 00.95.69h4.915c.969 0 1.371 1.24.588 1.81l-3.976 2.888a1 1 0 00-.363 1.118l1.518 4.674c.3.922-.755 1.688-1.538 1.118l-3.976-2.888a1 1 0 00-1.176 0l-3.976 2.888c-.783.57-1.838-.197-1.538-1.118l1.518-4.674a1 1 0 00-.363-1.118l-3.976-2.888c-.784-.57-.38-1.81.588-1.81h4.914a1 1 0 00.951-.69l1.519-4.674z"></path>
+              </svg>
+            </button>
+          </div>
+        </div>
+        <p class="font-serif font-semibold text-[15px] leading-relaxed line-clamp-5" style="color: var(--text-primary)">"${q.quote}"</p>
+      </div>
+
+      <div class="pt-3 mt-3 border-t" style="border-color: var(--border-color)">
+        <div class="flex items-center justify-between gap-2 mb-1">
+          <span class="text-[11px] font-bold truncate" style="color: var(--accent-color)">${q.title}</span>
+          <span class="text-[10px] font-mono flex-shrink-0" style="color: var(--text-muted)">${idx + 1} / ${bookmarkedQuotes.length}</span>
+        </div>
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-[10px] truncate" style="color: var(--text-muted)">${q.work || ''}</span>
+          <span class="text-[10px] font-semibold flex-shrink-0" style="color: var(--accent-color)">터치하여 확대 ↗</span>
+        </div>
+      </div>
+    `;
+
+    // 즐겨찾기 해제 버튼 클릭 시 확대 방지
+    const removeBtn = card.querySelector('[data-remove-id]');
+    if (removeBtn) {
+      removeBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        removeBookmarkById(q.id, Math.max(0, Math.min(idx, bookmarkedQuotes.length - 2)));
+      });
+    }
+
+    // 카드 터치 시 확대하며 즐겨찾기 전용 스와이프 리더 열기
+    card.addEventListener('click', () => {
+      openBookmarkReader(idx);
+    });
+
+    carousel.appendChild(card);
+
+    if (dotsEl) {
+      const dot = document.createElement('button');
+      dot.type = 'button';
+      dot.className = 'bookmark-dot' + (idx === scrollToIdx ? ' active' : '');
+      dot.setAttribute('aria-label', `${idx + 1}번 즐겨찾기 카드로 이동`);
+      dot.addEventListener('click', () => {
+        card.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+      });
+      dotsEl.appendChild(dot);
+    }
+  });
+
+  // 가로 스크롤 시 중앙 카드 및 페이지네이션 도트 동기화
+  let scrollTimer = null;
+  carousel.addEventListener('scroll', () => {
+    if (scrollTimer) cancelAnimationFrame(scrollTimer);
+    scrollTimer = requestAnimationFrame(() => {
+      const cards = carousel.querySelectorAll('.bookmark-preview-card');
+      const dots = dotsEl ? dotsEl.querySelectorAll('.bookmark-dot') : [];
+      const carouselRect = carousel.getBoundingClientRect();
+      const centerX = carouselRect.left + carouselRect.width / 2;
+
+      let closestIdx = 0;
+      let minDist = Infinity;
+      cards.forEach((c, i) => {
+        const r = c.getBoundingClientRect();
+        const dist = Math.abs((r.left + r.width / 2) - centerX);
+        if (dist < minDist) {
+          minDist = dist;
+          closestIdx = i;
+        }
+      });
+
+      cards.forEach((c, i) => c.classList.toggle('is-centered', i === closestIdx));
+      dots.forEach((d, i) => d.classList.toggle('active', i === closestIdx));
+    });
+  }, { passive: true });
+
+  listEl.appendChild(carousel);
+
+  // 지정된 인덱스로 부드럽게 위치 맞추기
+  if (scrollToIdx > 0 && scrollToIdx < bookmarkedQuotes.length) {
+    requestAnimationFrame(() => {
+      const targetCard = carousel.children[scrollToIdx];
+      if (targetCard) {
+        targetCard.scrollIntoView({ behavior: 'auto', inline: 'center', block: 'nearest' });
+      }
+    });
+  }
+}
+
+function removeBookmarkById(quoteId, nextDeckIdx = 0) {
+  const idx = state.bookmarks.indexOf(quoteId);
+  if (idx > -1) {
+    state.bookmarks.splice(idx, 1);
+    localStorage.setItem('stoic_bookmarks', JSON.stringify(state.bookmarks));
+    updateBookmarkCount();
+    renderCard();
+    showToast("보관함에서 제거되었습니다.");
+  }
+  renderBookmarkDeck(nextDeckIdx);
+}
+
+function openBookmarkReader(index) {
+  state.bookmarkedList = getBookmarkedQuotes();
+  if (state.bookmarkedList.length === 0) return;
+
+  state.favCurrentIndex = Math.max(0, Math.min(index, state.bookmarkedList.length - 1));
+  state.bookmarkViewMode = 'reader';
+
+  const deckView = document.getElementById('bookmarkDeckView');
+  const readerView = document.getElementById('bookmarkReaderView');
+  if (deckView) deckView.classList.add('hidden');
+  if (readerView) readerView.classList.remove('hidden');
+
+  playGentleChime();
+  renderFavCard('expand');
+}
+
+function renderFavCard(direction = null) {
+  const quote = state.bookmarkedList[state.favCurrentIndex];
+  if (!quote) return;
+
+  const cardContainer = document.getElementById('favQuoteCard');
+  if (!cardContainer) return;
+
+  cardContainer.classList.remove('slide-in-right', 'slide-in-left', 'fade-in', 'fav-expand-in');
+  void cardContainer.offsetWidth;
+  if (direction === 'next') cardContainer.classList.add('slide-in-right');
+  else if (direction === 'prev') cardContainer.classList.add('slide-in-left');
+  else if (direction === 'expand') cardContainer.classList.add('fav-expand-in');
+  else cardContainer.classList.add('fade-in');
+
+  const pInfo = PHILOSOPHER_INFO[quote.author] || {
+    badge: quote.era || "스토아 철학자",
+    icon: "📖"
+  };
+  const fontCls = FONT_SIZES[state.fontSizeLevel];
+
+  document.getElementById('favCardThemeBadge').textContent = quote.theme || "지혜";
+  document.getElementById('favCardAuthorIcon').textContent = pInfo.icon;
+  document.getElementById('favCardAuthorName').textContent = quote.author;
+  document.getElementById('favCardAuthorEn').textContent = quote.authorEn || "";
+  document.getElementById('favCardWorkName').textContent = quote.work || "";
+
+  const quoteTextEl = document.getElementById('favCardQuoteText');
+  quoteTextEl.textContent = `"${quote.quote}"`;
+  quoteTextEl.className = `font-serif font-semibold leading-relaxed tracking-tight quote-text ${fontCls.quote}`;
+
+  document.getElementById('favCardTitleText').textContent = quote.title;
+
+  const commentaryEl = document.getElementById('favCardCommentaryText');
+  commentaryEl.textContent = quote.commentary;
+  commentaryEl.className = `leading-relaxed commentary-text ${fontCls.commentary}`;
+
+  const actionEl = document.getElementById('favCardActionText');
+  actionEl.textContent = quote.dailyAction;
+  actionEl.className = `italic leading-relaxed ${fontCls.action}`;
+
+  const total = state.bookmarkedList.length;
+  const current = state.favCurrentIndex + 1;
+  document.getElementById('favPageIndicator').textContent = `${current} / ${total}`;
+  const badgeEl = document.getElementById('favReaderBadge');
+  if (badgeEl) badgeEl.textContent = `⭐ 즐겨찾기 ${current} / ${total}`;
+
+  const scrollableBody = document.getElementById('favCardScrollBody');
+  if (scrollableBody) scrollableBody.scrollTop = 0;
+}
+
+function nextFavQuote() {
+  if (state.bookmarkedList.length <= 1) return;
+  state.favCurrentIndex = (state.favCurrentIndex + 1) % state.bookmarkedList.length;
+  playGentleChime();
+  renderFavCard('next');
+}
+
+function prevFavQuote() {
+  if (state.bookmarkedList.length <= 1) return;
+  state.favCurrentIndex = (state.favCurrentIndex - 1 + state.bookmarkedList.length) % state.bookmarkedList.length;
+  playGentleChime();
+  renderFavCard('prev');
+}
+
+function backToBookmarkDeck() {
+  const deckView = document.getElementById('bookmarkDeckView');
+  const readerView = document.getElementById('bookmarkReaderView');
+  if (readerView) readerView.classList.add('hidden');
+  if (deckView) deckView.classList.remove('hidden');
+
+  state.bookmarkViewMode = 'deck';
+  renderBookmarkDeck(state.favCurrentIndex);
+}
+
+function removeCurrentFavBookmark() {
+  const currentQuote = state.bookmarkedList[state.favCurrentIndex];
+  if (!currentQuote) return;
+
+  const idx = state.bookmarks.indexOf(currentQuote.id);
+  if (idx > -1) {
+    state.bookmarks.splice(idx, 1);
+    localStorage.setItem('stoic_bookmarks', JSON.stringify(state.bookmarks));
+    updateBookmarkCount();
+    renderCard();
+    showToast("보관함에서 제거되었습니다.");
+  }
+
+  state.bookmarkedList = getBookmarkedQuotes();
+  if (state.bookmarkedList.length === 0) {
+    backToBookmarkDeck();
+  } else {
+    state.favCurrentIndex = Math.min(state.favCurrentIndex, state.bookmarkedList.length - 1);
+    renderFavCard('fade');
+  }
+}
+
+function copyCurrentFavQuote() {
+  const q = state.bookmarkedList[state.favCurrentIndex];
+  if (!q) return;
+
+  const copyText = `[데일리 필로소피 - ${q.author}]\n\n"${q.quote}"\n\n📌 ${q.title}\n${q.commentary}\n\n💡 오늘의 실천: ${q.dailyAction}\n\n- 출처: ${q.work}`;
+
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(copyText).then(() => {
+      showToast("명언과 해설이 클립보드에 복사되었습니다!");
+    }).catch(() => fallbackCopy(copyText));
+  } else {
+    fallbackCopy(copyText);
+  }
+}
+
+function handleBookmarkBackdropClick(event) {
+  if (event.target && event.target.id === 'bookmarkModal') {
+    closeBookmarksModal();
+  }
 }
 
 function closeBookmarksModal() {
   const modal = document.getElementById('bookmarkModal');
+  const deckView = document.getElementById('bookmarkDeckView');
+  const readerView = document.getElementById('bookmarkReaderView');
   if (modal) modal.classList.add('hidden');
+  if (readerView) readerView.classList.add('hidden');
+  if (deckView) deckView.classList.remove('hidden');
+  state.bookmarkViewMode = 'closed';
 }
 
 function copyCurrentQuote() {
@@ -803,13 +1075,62 @@ function setupEventListeners() {
     }, { passive: true });
   }
 
+  const favArea = document.getElementById('favSwipeArea');
+  if (favArea) {
+    favArea.addEventListener('touchstart', (e) => {
+      e.stopPropagation();
+      state.favTouchStartX = e.changedTouches[0].screenX;
+      state.favTouchStartY = e.changedTouches[0].screenY;
+    }, { passive: true });
+
+    favArea.addEventListener('touchend', (e) => {
+      e.stopPropagation();
+      state.favTouchEndX = e.changedTouches[0].screenX;
+      state.favTouchEndY = e.changedTouches[0].screenY;
+      handleFavSwipe();
+    }, { passive: true });
+  }
+
   window.addEventListener('keydown', (e) => {
+    if (state.bookmarkViewMode === 'reader') {
+      if (e.key === 'ArrowRight' || e.key === ' ') {
+        e.preventDefault();
+        nextFavQuote();
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        prevFavQuote();
+      } else if (e.key === 'Escape') {
+        backToBookmarkDeck();
+      }
+      return;
+    }
+
+    if (state.bookmarkViewMode === 'deck') {
+      if (e.key === 'Escape') {
+        closeBookmarksModal();
+      }
+      return;
+    }
+
     if (e.key === 'ArrowRight' || e.key === 'Space') {
       nextQuote();
     } else if (e.key === 'ArrowLeft') {
       prevQuote();
     }
   });
+}
+
+function handleFavSwipe() {
+  const diffX = state.favTouchEndX - state.favTouchStartX;
+  const diffY = state.favTouchEndY - state.favTouchStartY;
+
+  if (Math.abs(diffX) > Math.abs(diffY) && Math.abs(diffX) > 45) {
+    if (diffX < 0) {
+      nextFavQuote();
+    } else {
+      prevFavQuote();
+    }
+  }
 }
 
 function handleSwipe() {
